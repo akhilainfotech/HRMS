@@ -31,7 +31,7 @@ export default function ResetPasswordPage() {
       })();
       await recovery.current;
       if (!active) return;
-      setMessage("Choose a new password with at least 12 characters.");
+      setMessage("Choose a new password with at least 8 characters.");
       setReady(true);
     }
     void prepareRecovery().catch(() => { if (active) { setMessage("This reset link could not be verified. Request a new one and open it in the same browser."); setReady(false); } });
@@ -44,7 +44,7 @@ export default function ResetPasswordPage() {
     const form = new FormData(event.currentTarget);
     const password = String(form.get("password") ?? "");
     const confirmation = String(form.get("confirmation") ?? "");
-    if (password.length < 12) { setMessage("Use at least 12 characters."); return; }
+    if (password.length < 8) { setMessage("Use at least 8 characters."); return; }
     if (password !== confirmation) { setMessage("The passwords do not match."); return; }
     setBusy(true);
     try {
@@ -63,8 +63,8 @@ export default function ResetPasswordPage() {
     <h1>{complete ? "Password updated" : "Set a new password"}</h1>
     <p>{message}</p>
     {ready && !complete && <>
-      <label>New password<input required minLength={12} name="password" type="password" autoComplete="new-password"/></label>
-      <label>Confirm new password<input required minLength={12} name="confirmation" type="password" autoComplete="new-password"/></label>
+      <label>New password<input required minLength={8} name="password" type="password" autoComplete="new-password"/></label>
+      <label>Confirm new password<input required minLength={8} name="confirmation" type="password" autoComplete="new-password"/></label>
       <button className="primary" type="submit" disabled={busy}>{busy ? "Updating…" : "Save new password"}</button>
     </>}
     <a className="recovery-link" href="/">Back to sign in</a>

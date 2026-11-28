@@ -5,6 +5,7 @@ import type { DashboardData, DutyRequest, Permissions } from "./types";
 const state: DashboardData = {
   permissions: {
     hr_add_employee: true,
+    hr_manage_employee_accounts: true,
     hr_geotag_monitor: true,
     hr_od_approvals: true,
     hr_monthly_download: true,

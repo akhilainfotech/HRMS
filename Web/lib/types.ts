@@ -2,6 +2,7 @@ export type Role = "ADMIN" | "HR" | "EMPLOYEE";
 
 export type Permissions = {
   hr_add_employee: boolean;
+  hr_manage_employee_accounts: boolean;
   hr_geotag_monitor: boolean;
   hr_od_approvals: boolean;
   hr_monthly_download: boolean;
@@ -21,7 +22,7 @@ export type AttendanceRecord = {
   employeeId: string;
   employeeName: string;
   occurredAt: string;
-  mode: "IN_OFFICE_GEOTAG" | "ON_DUTY_OUT_OF_GEOTAG";
+  mode: "IN_OFFICE_GEOTAG" | "OUT_OF_OFFICE" | "ON_DUTY_OUT_OF_GEOTAG";
   locationLabel: string;
   latitude?: number;
   longitude?: number;
@@ -38,10 +39,12 @@ export type DutyRequest = {
   createdAt: string;
 };
 
-export type Employee = { id: string; name: string; department: string; designation: string; email?: string; faceEnrolled?: boolean };
+export type Employee = { id: string; name: string; department: string; designation: string; email?: string; faceEnrolled?: boolean; signInEnabled?: boolean };
 export type HrUser = { id: string; accountId: string; name: string; department: string };
 
 export type DashboardData = {
+  company?: { id: string; code: string; name: string };
+  accountEvents?: { id: string; action: string; outcome: string; actor: string; target: string; occurredAt: string }[];
   permissions: Permissions;
   office: OfficeGeotag;
   attendance: AttendanceRecord[];

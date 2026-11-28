@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { AuthError, requireAppRole } from "@/lib/supabase/request-auth";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 const maxPhotoBytes = 4 * 1024 * 1024;
@@ -8,6 +9,9 @@ export async function POST(request: NextRequest) {
   try {
     const { profile } = await requireAppRole(request, ["EMPLOYEE"]);
     if (!profile.employee_id) throw new AuthError(403, "Your account is not linked to an employee ID.");
+    const { data: employee, error: employeeError } = await createAdminClient().from("employees").select("employee_id")
+      .eq("employee_id", profile.employee_id).eq("company_id", profile.company_id).eq("auth_user_id", profile.user_id).maybeSingle();
+    if (employeeError || !employee) throw new AuthError(403, "Employee account linkage needs review.");
 
     const form = await request.formData();
     const photo = form.get("photo");

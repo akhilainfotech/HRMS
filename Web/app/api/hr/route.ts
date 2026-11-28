@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { AuthError, requireAppRole, requireSameOriginMutation } from "@/lib/supabase/request-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+
+import { validatePassword, startAccountEvent, finishAccountEvent } from "@/lib/account-management";
 
 export const dynamic = "force-dynamic";
 
@@ -9,12 +11,13 @@ const hrIdPattern = /^HR\d{3}$/;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: NextRequest) {
+  let eventId: string | undefined;
   let admin: ReturnType<typeof createAdminClient> | undefined;
   let createdAuthUserId: string | undefined;
 
   try {
     requireSameOriginMutation(request);
-    await requireAppRole(request, ["ADMIN"]);
+    const { profile, user } = await requireAppRole(request, ["ADMIN"]);
     let body: unknown;
     try {
       body = await request.json();
@@ -31,21 +34,24 @@ export async function POST(request: NextRequest) {
     const department = typeof form.department === "string" ? form.department.trim() : "";
     const workEmail = typeof form.workEmail === "string" ? form.workEmail.trim().toLowerCase() : "";
 
+    const initialPassword = form.password;
+    validatePassword(initialPassword);
+
     if (!hrIdPattern.test(hrId) || !fullName || fullName.length > 120 || !department || department.length > 80 || workEmail.length > 254 || !emailPattern.test(workEmail)) {
       return NextResponse.json({ error: "Enter an HR ID such as HR001, a name, department, and valid work email." }, { status: 400 });
     }
 
     admin = createAdminClient();
     const [existingProfile, existingEmployee] = await Promise.all([
-      admin.from("profiles").select("user_id").eq("employee_id", hrId).maybeSingle(),
-      admin.from("employees").select("employee_id").eq("employee_id", hrId).maybeSingle(),
+      admin.from("profiles").select("user_id").eq("company_id", profile.company_id).eq("login_id", hrId).maybeSingle(),
+      admin.from("employees").select("employee_id").eq("company_id", profile.company_id).eq("login_id", hrId).maybeSingle(),
     ]);
     if (existingProfile.error || existingEmployee.error) throw new Error("Could not check whether this HR ID is already in use.");
     if (existingProfile.data || existingEmployee.data) {
       return NextResponse.json({ error: `HR ID ${hrId} is already in use.` }, { status: 409 });
     }
 
-    const initialPassword = randomBytes(18).toString("base64url");
+    eventId = await startAccountEvent(profile.company_id, user.id, null, "CREATE_HR");
     const { data: created, error: createError } = await admin.auth.admin.createUser({
       email: workEmail,
       password: initialPassword,
@@ -56,14 +62,15 @@ export async function POST(request: NextRequest) {
       if (/already|registered|exists/i.test(createError?.message ?? "")) {
         throw new AuthError(409, "This email already has a Supabase account. Use a different email or link the existing account.");
       }
-      throw new Error("Could not create the HR sign-in account.");
+      throw new AuthError(400, createError?.message ?? "Could not create the HR sign-in account.");
     }
     createdAuthUserId = created.user.id;
 
     const { error: profileError } = await admin.from("profiles").insert({
       user_id: created.user.id,
       role: "HR",
-      employee_id: hrId,
+      employee_id: randomUUID().replaceAll("-", "").toUpperCase(),
+      login_id: hrId, company_id: profile.company_id,
       full_name: fullName,
       department,
     });
@@ -72,11 +79,13 @@ export async function POST(request: NextRequest) {
       throw new Error("The HR account was created, but its HRMS profile could not be linked.");
     }
 
-    return NextResponse.json({ hrId, role: "HR", initialPassword }, {
+    await finishAccountEvent(eventId, true, created.user.id);
+    return NextResponse.json({ hrId, role: "HR" }, {
       status: 201,
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
+    if (eventId) await finishAccountEvent(eventId, false);
     if (createdAuthUserId && admin) await admin.auth.admin.deleteUser(createdAuthUserId).catch(() => undefined);
     const status = error instanceof AuthError ? error.status : 500;
     const message = error instanceof AuthError ? error.message : error instanceof Error ? error.message : "HR account creation failed.";

@@ -18,21 +18,32 @@ export async function POST(request: NextRequest) {
     if (!profile.employee_id) throw new AuthError(403, "Your account is not linked to an employee ID.");
     const form = await request.formData();
     const image = form.get("photo");
-    const latitude = Number(form.get("latitude"));
-    const longitude = Number(form.get("longitude"));
-    const accuracy = Number(form.get("accuracyMeters"));
+    const latitude = form.has("latitude") ? Number(form.get("latitude")) : NaN;
+    const longitude = form.has("longitude") ? Number(form.get("longitude")) : NaN;
+    const accuracy = form.has("accuracyMeters") ? Number(form.get("accuracyMeters")) : NaN;
     if (!(image instanceof File) || !["image/jpeg", "image/png"].includes(image.type) || image.size < 1 || image.size > maxPhotoBytes) {
       return NextResponse.json({ error: "Capture a JPEG or PNG selfie no larger than 4 MB." }, { status: 400 });
     }
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180 || !Number.isFinite(accuracy) || accuracy < 0 || accuracy > 50) {
       return NextResponse.json({ error: "A current GPS fix with 50 m accuracy or better is required." }, { status: 400 });
     }
+    const capturedAt = form.has("locationCapturedAt") ? Number(form.get("locationCapturedAt")) : null;
+    const now = Date.now();
+    if (capturedAt !== null && (!Number.isFinite(capturedAt) || now - capturedAt > 60000 || capturedAt > now + 10000)) {
+      throw new AuthError(400, "Check live location again before marking attendance.");
+    }
     const admin = createAdminClient();
-    const { data: office, error: officeError } = await admin.from("office_geofences").select("name,latitude,longitude,radius_meters").eq("singleton", true).maybeSingle();
+    const { data: employee, error: employeeError } = await admin.from("employees").select("employee_id")
+      .eq("employee_id", profile.employee_id).eq("company_id", profile.company_id).eq("auth_user_id", profile.user_id).maybeSingle();
+    if (employeeError || !employee) throw new AuthError(403, "Employee account linkage needs review.");
+    const { data: office, error: officeError } = await admin.from("office_geofences").select("name,latitude,longitude,radius_meters").eq("company_id", profile.company_id).maybeSingle();
     if (officeError) throw officeError;
     if (!office) return NextResponse.json({ error: "The office geofence has not been configured." }, { status: 409 });
     const distance = distanceMeters(latitude, longitude, office.latitude, office.longitude);
-    if (distance + accuracy > office.radius_meters) return NextResponse.json({ error: "Your GPS location is outside the office geofence or too close to its boundary." }, { status: 403 });
+    const inside = distance + accuracy <= office.radius_meters;
+    const outside = distance - accuracy > office.radius_meters;
+    if (!inside && !outside) throw new AuthError(422, "Location is uncertain near the office boundary. Check live location again.");
+    const attendanceType = inside ? "IN_OFFICE" : "OUT_OF_OFFICE";
 
     const faceApiUrl = process.env.FACE_API_URL;
     const faceApiToken = process.env.FACE_API_TOKEN;
@@ -60,7 +71,8 @@ export async function POST(request: NextRequest) {
     const { error: uploadError } = await evidence.upload(attendanceId, image, { contentType: image.type });
     if (uploadError) throw new AuthError(503, "Could not store the check-in selfie. Try again.");
     const { data, error } = await admin.from("attendance").insert({
-      id: attendanceId,
+      id: attendanceId, company_id: profile.company_id, attendance_type: attendanceType,
+      location_captured_at: capturedAt === null ? null : new Date(capturedAt).toISOString(),
       employee_id: profile.employee_id, attendance_date: attendanceDate, latitude, longitude,
       accuracy_meters: accuracy, distance_from_office_meters: Math.round(distance),
       face_similarity: faceResult.similarity, face_model_id: faceResult.model_id,
@@ -69,9 +81,9 @@ export async function POST(request: NextRequest) {
       const { error: cleanupError } = await evidence.remove([attendanceId]);
       if (cleanupError) console.error("Attendance evidence cleanup failed", attendanceId);
     }
-    if (error?.code === "23505") return NextResponse.json({ error: "Attendance is already marked for today." }, { status: 409 });
+    if (error?.code === "23505") return NextResponse.json({ error: "Attendance is already marked for today.", alreadyMarked: true }, { status: 409 });
     if (error || !data) throw error ?? new Error("Could not save attendance.");
-    return NextResponse.json({ attendance: { id: data.id, occurredAt: data.checked_in_at }, faceVerified: true, faceMatch: { matched: true } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ attendance: { id: data.id, occurredAt: data.checked_in_at }, attendanceType, faceVerified: true, faceMatch: { matched: true } }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     const status = error instanceof AuthError ? error.status : 500;
     return NextResponse.json({ error: error instanceof Error ? error.message : "Attendance failed" }, { status, headers: { "Cache-Control": "private, no-store" } });

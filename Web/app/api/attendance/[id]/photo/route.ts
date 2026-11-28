@@ -7,13 +7,13 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   try {
     const { supabase, profile } = await requireAppRole(request, ["ADMIN", "HR"]);
     if (profile.role === "HR") {
-      const { data, error } = await supabase.from("hr_access_settings").select("permissions").eq("singleton", true).maybeSingle();
+      const { data, error } = await supabase.from("hr_access_settings").select("permissions").eq("company_id", profile.company_id).maybeSingle();
       if (error) throw new AuthError(503, "Could not check attendance access.");
       if (data && data.permissions?.hr_geotag_monitor !== true) throw new AuthError(403, "Attendance monitor access is required.");
     }
     const { id } = await context.params;
     if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) throw new AuthError(400, "Invalid attendance record.");
-    const { data: record, error: recordError } = await supabase.from("attendance").select("id").eq("id", id).maybeSingle();
+    const { data: record, error: recordError } = await supabase.from("attendance").select("id").eq("id", id).eq("company_id", profile.company_id).maybeSingle();
     if (recordError) throw new AuthError(503, "Could not load the attendance record.");
     if (!record) throw new AuthError(404, "Attendance record not found.");
     const { data, error } = await createAdminClient().storage.from("attendance-evidence").download(id);
