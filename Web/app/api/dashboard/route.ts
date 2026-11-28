@@ -2,6 +2,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { AuthError, requireAppRole, requireSameOriginMutation } from "@/lib/supabase/request-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
+import { attendanceOptions, attendancePage } from "@/lib/attendance-data";
+import { businessDate } from "@/lib/business-time";
+
 export const dynamic = "force-dynamic";
 
 const defaultPermissions = { hr_add_employee: true, hr_manage_employee_accounts: true, hr_geotag_monitor: true, hr_od_approvals: true, hr_monthly_download: true };
@@ -15,35 +18,50 @@ const errorResponse = (error: unknown) => {
 export async function GET(request: NextRequest) {
   try {
     const { supabase, profile } = await requireAppRole(request, ["ADMIN", "HR"]);
-    const [officeResult, settingsResult, employeeResult, attendanceResult, requestsResult, hrUsersResult] = await Promise.all([
+    const options = attendanceOptions(new URL(request.url).searchParams);
+    const today = businessDate();
+    const [officeResult, settingsResult, employeeResult, attendanceResult, requestsResult, hrUsersResult, todayResult, pendingResult] = await Promise.all([
       createAdminClient().from("office_geofences").select("*").eq("company_id", profile.company_id).maybeSingle(),
       supabase.from("hr_access_settings").select("permissions").eq("company_id", profile.company_id).maybeSingle(),
-      supabase.from("employees").select("employee_id,login_id,full_name,department,designation,work_email,face_enrolled_at").eq("company_id", profile.company_id).order("employee_id"),
-      supabase.from("attendance").select("id,employee_id,checked_in_at,attendance_type,latitude,longitude,accuracy_meters,distance_from_office_meters,face_similarity,face_model_id").eq("company_id", profile.company_id).order("checked_in_at", { ascending: false }).limit(500),
-      supabase.from("duty_requests").select("*").eq("company_id", profile.company_id).order("created_at", { ascending: false }).limit(500),
-      supabase.from("profiles").select("user_id,employee_id,login_id,full_name,department").eq("role", "HR").eq("company_id", profile.company_id).order("employee_id"),
+      supabase.from("employees").select("employee_id,login_id,full_name,department,designation,work_email,face_enrolled_at", { count: "exact" }).eq("company_id", profile.company_id).order("employee_id").range((options.page - 1) * 100, options.page * 100 - 1),
+      attendancePage(supabase, profile.company_id, options),
+      supabase.from("duty_requests").select("*,employee:employees!inner(login_id,full_name)", { count: "exact" }).eq("company_id", profile.company_id).order("created_at", { ascending: false }).order("id", { ascending: false }).range((options.page - 1) * 100, options.page * 100 - 1),
+      supabase.from("profiles").select("user_id,employee_id,login_id,full_name,department", { count: "exact" }).eq("role", "HR").eq("company_id", profile.company_id).order("employee_id").range((options.page - 1) * 100, options.page * 100 - 1),
+      supabase.from("attendance").select("id", { count: "exact", head: true }).eq("company_id", profile.company_id).eq("attendance_date", today),
+      supabase.from("duty_requests").select("id", { count: "exact", head: true }).eq("company_id", profile.company_id).eq("status", "PENDING"),
     ]);
-    const failure = [officeResult, settingsResult, employeeResult, attendanceResult, requestsResult, hrUsersResult].find((result) => result.error);
+    const failure = [officeResult, settingsResult, employeeResult, requestsResult, hrUsersResult, todayResult, pendingResult].find((result) => result.error);
     if (failure?.error) return NextResponse.json({ error: "Could not load HRMS data" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
     const { data: company, error: companyError } = await supabase.from("companies").select("id,code,name")
       .eq("id", profile.company_id).single();
-    const { data: employeeProfiles, error: employeeProfileError } = await supabase.from("profiles")
-      .select("employee_id,sign_in_enabled").eq("company_id", profile.company_id).eq("role", "EMPLOYEE");
+    const employeeKeys = (employeeResult.data ?? []).map((e) => e.employee_id);
+    const { data: employeeProfiles, error: employeeProfileError } = employeeKeys.length ? await supabase.from("profiles")
+      .select("employee_id,sign_in_enabled").eq("company_id", profile.company_id).eq("role", "EMPLOYEE").in("employee_id", employeeKeys)
+      : { data: [], error: null };
     if (companyError || employeeProfileError) throw new Error("Could not load company accounts.");
     const enabled = new Map((employeeProfiles ?? []).map((p) => [p.employee_id, p.sign_in_enabled]));
-    const loginIds = new Map((employeeResult.data ?? []).map((e) => [e.employee_id, e.login_id]));
-    const { data: accountEvents, error: eventsError } = await supabase.from("account_events")
-      .select("id,actor_id,target_id,action,outcome,created_at").eq("company_id", profile.company_id)
-      .order("created_at", { ascending: false }).limit(50);
+    const { data: accountEvents, error: eventsError, count: eventsCount } = await supabase.from("account_events")
+      .select("id,actor_id,target_id,action,outcome,created_at", { count: "exact" }).eq("company_id", profile.company_id)
+      .order("created_at", { ascending: false }).order("id", { ascending: false }).range((options.page - 1) * 100, options.page * 100 - 1);
     if (eventsError) throw new Error("Could not load account activity.");
-    const { data: accountNames, error: namesError } = await supabase.from("profiles")
-      .select("user_id,full_name").eq("company_id", profile.company_id);
+    const eventAccountIds = [...new Set((accountEvents ?? []).flatMap((e) => [e.actor_id, e.target_id]).filter(Boolean))];
+    const { data: accountNames, error: namesError } = eventAccountIds.length ? await supabase.from("profiles")
+      .select("user_id,full_name").eq("company_id", profile.company_id).in("user_id", eventAccountIds)
+      : { data: [], error: null };
     if (namesError) throw new Error("Could not load account names.");
     const names = new Map((accountNames ?? []).map((p) => [p.user_id, p.full_name]));
     const permissions = settingsResult.data?.permissions ?? defaultPermissions;
-    const employeeNames = new Map((employeeResult.data ?? []).map((employee) => [employee.employee_id, employee.full_name]));
     return NextResponse.json({
       role: profile.role,
+      release: process.env.NEXT_PUBLIC_APP_VERSION ?? "local",
+      accountId: profile.user_id,
+      asOf: new Date().toISOString(),
+      summary: { today, employees: employeeResult.count ?? 0, presentToday: todayResult.count ?? 0, pendingRequests: pendingResult.count ?? 0 },
+      employeesMeta: { total: employeeResult.count ?? 0, page: options.page, pageSize: 100 },
+      hrUsersMeta: { total: hrUsersResult.count ?? 0, page: options.page, pageSize: 100 },
+      requestsMeta: { total: requestsResult.count ?? 0, page: options.page, pageSize: 100 },
+      accountEventsMeta: { total: eventsCount ?? 0, page: options.page, pageSize: 100 },
+      attendanceMeta: { total: attendanceResult.total, page: attendanceResult.page, pageSize: attendanceResult.pageSize, month: attendanceResult.month, mode: attendanceResult.mode },
       company,
       accountEvents: (accountEvents ?? []).map((event) => ({ id: event.id, action: event.action, outcome: event.outcome,
         actor: names.get(event.actor_id) ?? "Account", target: names.get(event.target_id) ?? "Account setup", occurredAt: event.created_at })),
@@ -51,8 +69,12 @@ export async function GET(request: NextRequest) {
       office: officeView(officeResult.data),
       hrUsers: profile.role === "ADMIN" ? (hrUsersResult.data ?? []).map((hr) => ({ id: hr.login_id ?? hr.employee_id ?? "Unassigned", accountId: hr.user_id, name: hr.full_name, department: hr.department ?? "" })) : [],
       employees: (profile.role === "ADMIN" || permissions.hr_add_employee || permissions.hr_manage_employee_accounts ? employeeResult.data ?? [] : []).map((e) => ({ id: e.login_id ?? e.employee_id, signInEnabled: enabled.get(e.employee_id) ?? false, name: e.full_name, department: e.department, designation: e.designation, email: e.work_email, faceEnrolled: !!e.face_enrolled_at })),
-      attendance: (profile.role === "ADMIN" || permissions.hr_geotag_monitor || permissions.hr_monthly_download ? attendanceResult.data ?? [] : []).map((a) => ({ id: a.id, employeeId: loginIds.get(a.employee_id) ?? a.employee_id, employeeName: employeeNames.get(a.employee_id) ?? a.employee_id, occurredAt: a.checked_in_at, mode: a.attendance_type === "OUT_OF_OFFICE" ? "OUT_OF_OFFICE" : a.attendance_type === "ON_DUTY" ? "ON_DUTY_OUT_OF_GEOTAG" : "IN_OFFICE_GEOTAG", locationLabel: `${a.attendance_type === "OUT_OF_OFFICE" ? "Out-of-office" : a.attendance_type === "ON_DUTY" ? "On-duty" : "Office"} check-in (${Math.round(a.distance_from_office_meters)} m)`, latitude: a.latitude, longitude: a.longitude, accuracyMeters: a.accuracy_meters, faceSimilarity: a.face_similarity, faceModelId: a.face_model_id })),
-      requests: profile.role === "ADMIN" || permissions.hr_od_approvals ? (requestsResult.data ?? []).map((row) => ({ id: row.id, employeeId: loginIds.get(row.employee_id) ?? row.employee_id, employeeName: employeeNames.get(row.employee_id) ?? row.employee_id, locationName: row.location_name, reason: row.reason, status: row.status, createdAt: row.created_at })) : [],
+      attendance: (profile.role === "ADMIN" || permissions.hr_geotag_monitor || permissions.hr_monthly_download) ? attendanceResult.records : [],
+      requests: profile.role === "ADMIN" || permissions.hr_od_approvals ? (requestsResult.data ?? []).map((row) => {
+        const employee = Array.isArray(row.employee) ? row.employee[0] : row.employee;
+        return { id: row.id, employeeId: employee?.login_id ?? row.employee_id, employeeName: employee?.full_name ?? row.employee_id,
+          locationName: row.location_name, reason: row.reason, status: row.status, createdAt: row.created_at };
+      }) : [],
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) { return errorResponse(error); }
 }
@@ -109,6 +131,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unsupported action. Use the dedicated employee enrollment and attendance endpoints." }, { status: 400 });
     }
 
-    return GET(request);
+    const refreshed = await GET(request);
+    if (!refreshed.ok) return NextResponse.json({
+      error: "Your change was saved, but the refreshed workspace could not be loaded. Select Refresh workspace before retrying the change.",
+      mutationSaved: true,
+    }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
+    return refreshed;
   } catch (error) { return errorResponse(error); }
 }

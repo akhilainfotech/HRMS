@@ -22,6 +22,7 @@ export type AttendanceRecord = {
   employeeId: string;
   employeeName: string;
   occurredAt: string;
+  attendanceDate?: string;
   mode: "IN_OFFICE_GEOTAG" | "OUT_OF_OFFICE" | "ON_DUTY_OUT_OF_GEOTAG";
   locationLabel: string;
   latitude?: number;
@@ -43,6 +44,15 @@ export type Employee = { id: string; name: string; department: string; designati
 export type HrUser = { id: string; accountId: string; name: string; department: string };
 
 export type DashboardData = {
+  release?: string;
+  accountId?: string;
+  asOf?: string;
+  summary?: { today: string; employees: number; presentToday: number; pendingRequests: number };
+  attendanceMeta?: { total: number; page: number; pageSize: number; month: string; mode: string };
+  requestsMeta?: { total: number; page: number; pageSize: number };
+  accountEventsMeta?: { total: number; page: number; pageSize: number };
+  employeesMeta?: { total: number; page: number; pageSize: number };
+  hrUsersMeta?: { total: number; page: number; pageSize: number };
   company?: { id: string; code: string; name: string };
   accountEvents?: { id: string; action: string; outcome: string; actor: string; target: string; occurredAt: string }[];
   permissions: Permissions;

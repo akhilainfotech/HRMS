@@ -18,7 +18,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     if (!record) throw new AuthError(404, "Attendance record not found.");
     const { data, error } = await createAdminClient().storage.from("attendance-evidence").download(id);
     if (error || !data) {
-      if (error && "status" in error && Number(error.status) !== 404) throw new AuthError(503, "Could not load the check-in selfie.");
+      const storageError = error as { status?: number; statusCode?: string; message?: string } | null;
+      const status = Number(storageError?.statusCode ?? storageError?.status);
+      const missing = status === 404 || (status === 400 && /not found|does not exist/i.test(storageError?.message ?? ""));
+      if (error && !missing) throw new AuthError(503, "Could not load the check-in selfie. Retry shortly.");
       throw new AuthError(404, "No selfie was retained for this check-in.");
     }
     if (!["image/jpeg", "image/png"].includes(data.type)) throw new AuthError(503, "Unsupported selfie format.");

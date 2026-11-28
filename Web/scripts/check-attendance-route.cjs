@@ -43,6 +43,8 @@ async function check({ latitude = 17.45, longitude = 78.38, accuracy = 10, stale
     "next/server": { NextResponse: { json: (body, options) => ({ status: options?.status ?? 200, body }) } },
     "@/lib/supabase/request-auth": { AuthError, requireAppRole: async () => ({ profile: { employee_id: "internal-a", company_id: "company-a", user_id: "user-a" } }) },
     "@/lib/supabase/admin": { createAdminClient: () => admin },
+    "@/lib/attendance-data": {},
+    "@/lib/business-time": { businessDate: (date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(date) },
   };
   const fakeFetch = async () => ({ ok: true, json: async () => ({ employee_id: "internal-a", model_id: "fixture", similarity: 0.8, matched }) });
   new Function("require", "module", "exports", "fetch", "process", "crypto", code)(
@@ -61,6 +63,7 @@ async function check({ latitude = 17.45, longitude = 78.38, accuracy = 10, stale
     assert.equal(writes[0].attendance_type, expectedType);
     assert.equal(writes[0].company_id, "company-a");
     assert.equal(writes[0].employee_id, "internal-a");
+    assert.equal(writes[0].attendance_date, new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(writes[0].checked_in_at)), "Attendance date and saved timestamp agree in IST");
     assert.equal(result.body.attendanceType, expectedType);
     assert.ok(uploaded);
   } else if (duplicate) {

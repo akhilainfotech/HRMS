@@ -2,13 +2,14 @@ import { NextResponse, type NextRequest } from "next/server";
 import { AuthError, requireAppRole } from "@/lib/supabase/request-auth";
 
 import { createAdminClient } from "@/lib/supabase/admin";
+import { businessDate } from "@/lib/business-time";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
     const { supabase, profile } = await requireAppRole(request, ["EMPLOYEE"]);
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const today = businessDate();
     const [office, attendance] = await Promise.all([
       createAdminClient().from("office_geofences").select("name,latitude,longitude,radius_meters").eq("company_id", profile.company_id).maybeSingle(),
       supabase.from("attendance").select("id,employee_id,checked_in_at").eq("employee_id", profile.employee_id).eq("attendance_date", today).maybeSingle(),

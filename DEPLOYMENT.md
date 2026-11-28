@@ -90,3 +90,27 @@ npm run build
 ```
 
 For the database regression check, install `@electric-sql/pglite` in a temporary tooling directory, then run `node Web/scripts/check-company-migration.mjs <absolute-path-to-pglite/dist/index.js>`. It executes the baseline and company migration in a local PostgreSQL-compatible runtime. Only the baseline's vector column and unrelated biometric RPCs are substituted because this runtime lacks pgvector. It checks company RLS, existing data preservation, duplicate display IDs, disabled access, company write guards, duty approval and login rate limiting. Hosted Supabase Auth password policy, actual face accuracy and physical-device GPS still require staging verification.
+
+## Website refresh, time and reporting
+
+The web reliability update uses the existing company migration above; no additional migration or environment variable is required. Web sign-in, sign-out, recovery initiation and password changes use the same-origin `/api/session` endpoint, which sets the Supabase SSR cookies. The existing password recovery redirect configuration still applies.
+
+Attendance dates, displayed timestamps, daily counts and monthly CSV exports use `Asia/Kolkata` (IST). The API assigns a check-in timestamp and its business date together after storing the submitted selfie. Deployments in another region do not change the attendance day. Companies in other time zones need a separate company time-zone feature before rollout there.
+
+The workspace restores its tab, attendance month, type and page from the URL on refresh. It refreshes every 30 seconds while visible and on returning to the tab or reconnecting. The updated-at status reports the last successful server read. A temporary outage retains that snapshot with an error; expired sessions return to sign-in. Unsaved form values remain during background refresh and trigger a browser leave warning. Passwords and drafts are not persisted in browser storage.
+
+Employee, HR, request, audit and attendance lists use 100-row pages. Summary totals are counted separately from the visible page. CSV export downloads every page for the chosen month and type with a fixed creation-time cutoff, so new check-ins during export do not shift the result. This cutoff is not a database transaction snapshot: deleting or editing existing records during export can still change the result. Submitted selfies open in an authorized private viewer, including retry and missing-photo states for older records.
+
+The build embeds its commit identifier automatically. An already-open workspace displays an update prompt and blocks writes if it receives data from a newer release. Save confirmations are distinct from refresh failures after a successful write; users should refresh records before retrying an unconfirmed submission.
+
+Additional isolated checks from `Web/`:
+
+```powershell
+node scripts/check-web-reporting.cjs
+node scripts/check-web-session.cjs
+node scripts/check-web-dashboard.cjs
+node scripts/check-web-refresh.cjs <absolute-path-to-jsdom/lib/api.js>
+npm run build
+```
+
+Install `jsdom` in a separate temporary tooling directory to run the React workspace check. These checks exercise real route/component code with isolated service fixtures, including stale responses, duplicate submissions, session cookies, outage handling, pagination, midnight boundaries and complete CSV reports. They do not replace a signed-in production check with consented accounts and physical devices.

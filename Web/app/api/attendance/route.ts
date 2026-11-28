@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { AuthError, requireAppRole } from "@/lib/supabase/request-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { attendanceOptions, attendancePage } from "@/lib/attendance-data";
+import { businessDate } from "@/lib/business-time";
 
 export const dynamic = "force-dynamic";
 // Keep requests below Vercel Functions' 4.5 MB request-body ceiling.
@@ -10,6 +12,24 @@ function distanceMeters(lat1: number, lon1: number, lat2: number, lon2: number) 
   const dLat = radians(lat2 - lat1), dLon = radians(lon2 - lon1);
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(dLon / 2) ** 2;
   return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const { supabase, profile } = await requireAppRole(request, ["ADMIN", "HR"]);
+    if (profile.role === "HR") {
+      const { data, error } = await supabase.from("hr_access_settings").select("permissions").eq("company_id", profile.company_id).single();
+      if (error || (!data.permissions?.hr_geotag_monitor && !data.permissions?.hr_monthly_download)) {
+        throw new AuthError(403, "Attendance access is required.");
+      }
+    }
+    const result = await attendancePage(supabase, profile.company_id, attendanceOptions(new URL(request.url).searchParams));
+    return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof AuthError ? error.message : "Could not load attendance." }, {
+      status: error instanceof AuthError ? error.status : 500, headers: { "Cache-Control": "private, no-store" },
+    });
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -65,15 +85,15 @@ export async function POST(request: NextRequest) {
       }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
     }
 
-    const attendanceDate = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     const attendanceId = crypto.randomUUID();
     const evidence = admin.storage.from("attendance-evidence");
     const { error: uploadError } = await evidence.upload(attendanceId, image, { contentType: image.type });
     if (uploadError) throw new AuthError(503, "Could not store the check-in selfie. Try again.");
+    const checkedInAt = new Date();
     const { data, error } = await admin.from("attendance").insert({
       id: attendanceId, company_id: profile.company_id, attendance_type: attendanceType,
       location_captured_at: capturedAt === null ? null : new Date(capturedAt).toISOString(),
-      employee_id: profile.employee_id, attendance_date: attendanceDate, latitude, longitude,
+      employee_id: profile.employee_id, attendance_date: businessDate(checkedInAt), checked_in_at: checkedInAt.toISOString(), latitude, longitude,
       accuracy_meters: accuracy, distance_from_office_meters: Math.round(distance),
       face_similarity: faceResult.similarity, face_model_id: faceResult.model_id,
     }).select("id,checked_in_at").single();
